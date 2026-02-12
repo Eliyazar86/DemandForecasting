@@ -1,0 +1,915 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Demand Forecasting Dashboard</title>
+
+    <!-- React & Babel via CDN -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+
+    <!-- Chart.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <style>
+        body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; background: #f1f5f9; }
+        .tab-active { border-bottom: 3px solid #3b82f6; color: #3b82f6; font-weight: 600; }
+        .tab-inactive { border-bottom: 3px solid transparent; color: #64748b; }
+        .tab-inactive:hover { color: #334155; border-bottom-color: #cbd5e1; }
+        .risk-critical { background: #fef2f2; border-left: 4px solid #ef4444; }
+        .risk-high { background: #fff7ed; border-left: 4px solid #f97316; }
+        .risk-medium { background: #fefce8; border-left: 4px solid #eab308; }
+        .risk-low { background: #f0fdf4; border-left: 4px solid #10b981; }
+        .badge-critical { background: #ef4444; color: white; }
+        .badge-high { background: #f97316; color: white; }
+        .badge-medium { background: #eab308; color: white; }
+        .badge-low { background: #10b981; color: white; }
+        .spinner { border: 3px solid #e2e8f0; border-top: 3px solid #3b82f6; border-radius: 50%; width: 24px; height: 24px; animation: spin 0.8s linear infinite; display: inline-block; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .card { background: white; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+        .search-dropdown { position: absolute; top: 100%; left: 0; right: 0; z-index: 50; max-height: 240px; overflow-y: auto; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useCallback } = React;
+
+        const API_BASE = 'http://localhost:3000/api';
+        const LOCATIONS = [
+            { value: 'SERVICE-P6SWS', label: 'Changi P6SWS (GBE/HAPL)' },
+            { value: 'SERVICE-P9SWS', label: 'Changi P9SWS (MV)' }
+        ];
+
+        // ===================== UTILITY FUNCTIONS =====================
+
+        function formatNumber(n) {
+            if (n == null) return '—';
+            return n.toLocaleString();
+        }
+
+        function formatCurrency(n) {
+            if (n == null) return '—';
+            return '$' + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        }
+
+        // ===================== SUMMARY CARDS =====================
+
+        function SummaryCard({ title, value, subtitle, icon, color }) {
+            return (
+                <div className="card p-5">
+                    <div className="flex items-start justify-between">
+                        <div>
+                            <p className="text-sm text-gray-500 mb-1">{title}</p>
+                            <p className="text-2xl font-bold" style={{ color }}>{value}</p>
+                            {subtitle && <p className="text-xs text-gray-400 mt-1">{subtitle}</p>}
+                        </div>
+                        <div className="text-2xl" style={{ color }}>{icon}</div>
+                    </div>
+                </div>
+            );
+        }
+
+        // ===================== OVERVIEW TAB =====================
+
+        function OverviewTab({ location }) {
+            const [summary, setSummary] = useState(null);
+            const [topItems, setTopItems] = useState([]);
+            const [loading, setLoading] = useState(true);
+
+            useEffect(() => {
+                setLoading(true);
+                Promise.all([
+                    fetch(`${API_BASE}/dashboard-summary?location=${location}`).then(r => r.json()),
+                    fetch(`${API_BASE}/top-demand-items?location=${location}&months=12&limit=10`).then(r => r.json())
+                ])
+                .then(([sum, items]) => {
+                    setSummary(sum);
+                    setTopItems(items);
+                })
+                .catch(err => console.error('Overview fetch error:', err))
+                .finally(() => setLoading(false));
+            }, [location]);
+
+            if (loading) return <LoadingSpinner />;
+
+            return (
+                <div>
+                    {/* KPI Cards */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+                        <SummaryCard
+                            title="Active Items (24m)"
+                            value={formatNumber(summary?.activeItems)}
+                            subtitle="Items with issuance activity"
+                            icon={"\u{1F4E6}"}
+                            color="#3b82f6"
+                        />
+                        <SummaryCard
+                            title="Critical Alerts"
+                            value={formatNumber(summary?.criticalAlerts)}
+                            subtitle={`${formatNumber(summary?.highAlerts)} high, ${formatNumber(summary?.mediumAlerts)} medium`}
+                            icon={"\u{26A0}\u{FE0F}"}
+                            color="#ef4444"
+                        />
+                        <SummaryCard
+                            title="Items In Stock"
+                            value={formatNumber(summary?.itemsInStock)}
+                            subtitle="With positive balance"
+                            icon={"\u{1F4CA}"}
+                            color="#10b981"
+                        />
+                        <SummaryCard
+                            title="Avg Turnover"
+                            value={formatNumber(summary?.avgTurnover)}
+                            subtitle="Units/item/year"
+                            icon={"\u{1F504}"}
+                            color="#8b5cf6"
+                        />
+                    </div>
+
+                    {/* Issuance stats */}
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+                        <div className="card p-5">
+                            <p className="text-sm text-gray-500 mb-1">Total Issuances (12m)</p>
+                            <p className="text-3xl font-bold text-blue-600">{formatNumber(summary?.totalIssuances12m)}</p>
+                            <p className="text-xs text-gray-400 mt-1">Transactions</p>
+                        </div>
+                        <div className="card p-5">
+                            <p className="text-sm text-gray-500 mb-1">Total Units Issued (12m)</p>
+                            <p className="text-3xl font-bold text-indigo-600">{formatNumber(summary?.totalUnitsIssued12m)}</p>
+                            <p className="text-xs text-gray-400 mt-1">Units</p>
+                        </div>
+                        <div className="card p-5 border-l-4" style={{ borderLeftColor: '#8b5cf6' }}>
+                            <p className="text-sm text-gray-500 mb-1">AX Items w/ Available Stock</p>
+                            <p className="text-3xl font-bold text-purple-600">{formatNumber(summary?.axItemsInStock)}</p>
+                            <p className="text-xs text-gray-400 mt-1">Source: Dynamics AX</p>
+                        </div>
+                    </div>
+
+                    {summary?.dataSource && (
+                        <div className="bg-purple-50 border border-purple-200 rounded-lg p-3 mb-4 text-xs text-purple-700 flex items-center gap-2">
+                            <span className="w-2 h-2 rounded-full bg-purple-500"></span>
+                            Stock data enriched from <strong>Dynamics AX</strong> (AX_GB_LIVE_60) — risk levels reflect AX available physical inventory
+                        </div>
+                    )}
+
+                    {/* Top 10 Items Table */}
+                    <div className="card p-5">
+                        <h3 className="text-lg font-semibold mb-4">Top 10 High-Demand Items (12 Months)</h3>
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-sm">
+                                <thead>
+                                    <tr className="border-b border-gray-200">
+                                        <th className="text-left py-3 px-2 font-medium text-gray-500">#</th>
+                                        <th className="text-left py-3 px-2 font-medium text-gray-500">Item</th>
+                                        <th className="text-left py-3 px-2 font-medium text-gray-500">Description</th>
+                                        <th className="text-right py-3 px-2 font-medium text-gray-500">Qty Issued</th>
+                                        <th className="text-right py-3 px-2 font-medium text-gray-500">Avg/Month</th>
+                                        <th className="text-right py-3 px-2 font-medium text-gray-500" title="AX Available Physical">AX Avail</th>
+                                        <th className="text-right py-3 px-2 font-medium text-gray-500" title="AX Posted Quantity">AX Posted</th>
+                                        <th className="text-right py-3 px-2 font-medium text-gray-500">Days Left</th>
+                                        <th className="text-center py-3 px-2 font-medium text-gray-500">Risk</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {topItems.map((item, idx) => (
+                                        <tr key={item.itemnum} className="border-b border-gray-100 hover:bg-gray-50">
+                                            <td className="py-2.5 px-2 text-gray-400">{idx + 1}</td>
+                                            <td className="py-2.5 px-2 font-mono font-medium text-blue-700">{item.itemnum}</td>
+                                            <td className="py-2.5 px-2 text-gray-700 max-w-xs truncate">{item.description}</td>
+                                            <td className="py-2.5 px-2 text-right font-medium">{formatNumber(item.totalQtyIssued)}</td>
+                                            <td className="py-2.5 px-2 text-right">{formatNumber(item.avgMonthlyDemand)}</td>
+                                            <td className="py-2.5 px-2 text-right font-medium text-purple-700">{item.axAvailPhysical != null ? formatNumber(item.axAvailPhysical) : <span className="text-gray-300">—</span>}</td>
+                                            <td className="py-2.5 px-2 text-right text-gray-500">{item.axPostedQty != null ? formatNumber(item.axPostedQty) : <span className="text-gray-300">—</span>}</td>
+                                            <td className="py-2.5 px-2 text-right">{item.daysOfStockRemaining >= 9999 ? '—' : formatNumber(item.daysOfStockRemaining)}</td>
+                                            <td className="py-2.5 px-2 text-center">
+                                                <RiskBadge level={item.riskLevel} />
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        // ===================== FORECAST TAB =====================
+
+        function ForecastTab({ location }) {
+            const [searchQuery, setSearchQuery] = useState('');
+            const [searchResults, setSearchResults] = useState([]);
+            const [showDropdown, setShowDropdown] = useState(false);
+            const [selectedItem, setSelectedItem] = useState(null);
+            const [forecastData, setForecastData] = useState(null);
+            const [loading, setLoading] = useState(false);
+            const chartRef = useRef(null);
+            const chartInstance = useRef(null);
+            const searchTimeout = useRef(null);
+
+            // Autocomplete search
+            useEffect(() => {
+                if (searchQuery.length < 2) {
+                    setSearchResults([]);
+                    setShowDropdown(false);
+                    return;
+                }
+                clearTimeout(searchTimeout.current);
+                searchTimeout.current = setTimeout(() => {
+                    fetch(`${API_BASE}/search-items?location=${location}&q=${encodeURIComponent(searchQuery)}`)
+                        .then(r => r.json())
+                        .then(data => {
+                            setSearchResults(data);
+                            setShowDropdown(data.length > 0);
+                        })
+                        .catch(() => {});
+                }, 300);
+            }, [searchQuery, location]);
+
+            // Load forecast for selected item
+            useEffect(() => {
+                if (!selectedItem) return;
+                setLoading(true);
+                fetch(`${API_BASE}/item-history/${selectedItem}?location=${location}&months=24`)
+                    .then(r => r.json())
+                    .then(data => {
+                        setForecastData(data);
+                    })
+                    .catch(err => console.error('Forecast fetch error:', err))
+                    .finally(() => setLoading(false));
+            }, [selectedItem, location]);
+
+            // Render chart
+            useEffect(() => {
+                if (!forecastData || !chartRef.current) return;
+                if (chartInstance.current) chartInstance.current.destroy();
+
+                const { historical, forecast, forecastPeriods, item } = forecastData;
+                const histLabels = historical.map(h => h.period);
+                const histData = historical.map(h => h.totalQty);
+
+                const allLabels = [...histLabels, ...forecastPeriods];
+                const historicalLine = [...histData, ...Array(forecastPeriods.length).fill(null)];
+                const sma3Line = [...Array(histLabels.length).fill(null), ...forecast.sma3];
+                const sma6Line = [...Array(histLabels.length).fill(null), ...forecast.sma6];
+                const wma6Line = [...Array(histLabels.length).fill(null), ...forecast.wma6];
+                const ensembleLine = [...Array(histLabels.length).fill(null), ...forecast.ensemble];
+
+                // Stock level line — use AX available if present
+                const stockLevel = item?.axAvailPhysical != null ? item.axAvailPhysical : (item?.currentStock || 0);
+                const stockLine = allLabels.map(() => stockLevel);
+
+                const ctx = chartRef.current.getContext('2d');
+                chartInstance.current = new Chart(ctx, {
+                    type: 'line',
+                    data: {
+                        labels: allLabels,
+                        datasets: [
+                            {
+                                label: 'Historical Demand',
+                                data: historicalLine,
+                                borderColor: '#3b82f6',
+                                backgroundColor: 'rgba(59, 130, 246, 0.1)',
+                                fill: true,
+                                tension: 0.3,
+                                pointRadius: 3,
+                                borderWidth: 2
+                            },
+                            {
+                                label: 'Forecast (Ensemble)',
+                                data: ensembleLine,
+                                borderColor: '#8b5cf6',
+                                borderDash: [6, 3],
+                                tension: 0.3,
+                                pointRadius: 4,
+                                pointStyle: 'triangle',
+                                borderWidth: 2.5
+                            },
+                            {
+                                label: 'SMA-3',
+                                data: sma3Line,
+                                borderColor: '#f97316',
+                                borderDash: [4, 4],
+                                tension: 0.3,
+                                pointRadius: 2,
+                                borderWidth: 1.5,
+                                hidden: true
+                            },
+                            {
+                                label: 'SMA-6',
+                                data: sma6Line,
+                                borderColor: '#10b981',
+                                borderDash: [4, 4],
+                                tension: 0.3,
+                                pointRadius: 2,
+                                borderWidth: 1.5,
+                                hidden: true
+                            },
+                            {
+                                label: 'WMA-6',
+                                data: wma6Line,
+                                borderColor: '#eab308',
+                                borderDash: [4, 4],
+                                tension: 0.3,
+                                pointRadius: 2,
+                                borderWidth: 1.5,
+                                hidden: true
+                            },
+                            {
+                                label: 'Current Stock (AX)',
+                                data: stockLine,
+                                borderColor: '#8b5cf6',
+                                borderDash: [10, 5],
+                                pointRadius: 0,
+                                borderWidth: 1.5,
+                                fill: false
+                            }
+                        ]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        interaction: { mode: 'index', intersect: false },
+                        plugins: {
+                            legend: { position: 'top', labels: { usePointStyle: true, padding: 15 } },
+                            tooltip: {
+                                callbacks: {
+                                    label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y != null ? formatNumber(Math.round(ctx.parsed.y)) : '—'}`
+                                }
+                            }
+                        },
+                        scales: {
+                            x: { grid: { display: false }, ticks: { maxRotation: 45 } },
+                            y: { beginAtZero: true, title: { display: true, text: 'Quantity' } }
+                        }
+                    }
+                });
+
+                return () => { if (chartInstance.current) chartInstance.current.destroy(); };
+            }, [forecastData]);
+
+            const selectItem = (itemnum) => {
+                setSelectedItem(itemnum);
+                setSearchQuery(itemnum);
+                setShowDropdown(false);
+            };
+
+            return (
+                <div>
+                    {/* Search bar */}
+                    <div className="card p-5 mb-6">
+                        <label className="block text-sm font-medium text-gray-700 mb-2">Search Item</label>
+                        <div className="relative">
+                            <input
+                                type="text"
+                                className="w-full border border-gray-300 rounded-lg px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                                placeholder="Type item number or description (e.g., OIL00003 or Engine Oil)..."
+                                value={searchQuery}
+                                onChange={e => { setSearchQuery(e.target.value); setShowDropdown(true); }}
+                                onFocus={() => searchResults.length > 0 && setShowDropdown(true)}
+                            />
+                            {showDropdown && searchResults.length > 0 && (
+                                <div className="search-dropdown bg-white border border-gray-200 rounded-lg shadow-lg mt-1">
+                                    {searchResults.map(r => (
+                                        <div
+                                            key={r.itemnum}
+                                            className="px-4 py-2.5 hover:bg-blue-50 cursor-pointer text-sm border-b border-gray-100 last:border-b-0"
+                                            onClick={() => selectItem(r.itemnum)}
+                                        >
+                                            <span className="font-mono font-medium text-blue-700">{r.itemnum}</span>
+                                            <span className="text-gray-500 ml-2">— {r.description}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    </div>
+
+                    {loading && <LoadingSpinner />}
+
+                    {forecastData && !loading && (
+                        <div>
+                            {/* Item info header */}
+                            {forecastData.item && (
+                                <div className="card p-5 mb-4">
+                                    <div className="flex flex-wrap items-center gap-4 mb-3">
+                                        <div>
+                                            <span className="text-xs text-gray-400">Item</span>
+                                            <p className="font-mono font-bold text-lg text-blue-700">{forecastData.item.itemnum}</p>
+                                        </div>
+                                        <div className="flex-1">
+                                            <span className="text-xs text-gray-400">Description</span>
+                                            <p className="font-medium text-gray-800">{forecastData.item.description}</p>
+                                        </div>
+                                        <div className="text-center">
+                                            <span className="text-xs text-gray-400">Min Level</span>
+                                            <p className="text-lg font-medium text-gray-600">{formatNumber(forecastData.item.minLevel)}</p>
+                                        </div>
+                                        <div className="text-center">
+                                            <span className="text-xs text-gray-400">Max Level</span>
+                                            <p className="text-lg font-medium text-gray-600">{formatNumber(forecastData.item.maxLevel)}</p>
+                                        </div>
+                                    </div>
+
+                                    {/* AX Stock Breakdown */}
+                                    <div className="bg-purple-50 rounded-lg p-3 border border-purple-100">
+                                        <p className="text-xs font-semibold text-purple-700 mb-2">Dynamics AX Stock</p>
+                                        <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-center">
+                                            <div>
+                                                <span className="text-xs text-purple-500">SWS Available</span>
+                                                <p className="text-xl font-bold text-purple-700">{forecastData.item.axAvailPhysical != null ? formatNumber(forecastData.item.axAvailPhysical) : '—'}</p>
+                                            </div>
+                                            <div>
+                                                <span className="text-xs text-purple-500">SWS Posted</span>
+                                                <p className="text-xl font-bold text-gray-700">{forecastData.item.axPostedQty != null ? formatNumber(forecastData.item.axPostedQty) : '—'}</p>
+                                            </div>
+                                            <div>
+                                                <span className="text-xs text-purple-500">SWS Reserved</span>
+                                                <p className="text-xl font-bold text-orange-600">{forecastData.item.axReserved != null ? formatNumber(forecastData.item.axReserved) : '—'}</p>
+                                            </div>
+                                            <div>
+                                                <span className="text-xs text-purple-500">Main Store Avail</span>
+                                                <p className="text-xl font-bold text-green-600">{forecastData.item.axMainStoreAvailable != null ? formatNumber(forecastData.item.axMainStoreAvailable) : '—'}</p>
+                                            </div>
+                                            <div>
+                                                <span className="text-xs text-purple-500">Total Network</span>
+                                                <p className="text-xl font-bold text-blue-700">{forecastData.item.axTotalNetworkAvailable != null ? formatNumber(forecastData.item.axTotalNetworkAvailable) : '—'}</p>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {/* AX warehouse breakdown */}
+                                    {forecastData.axBreakdown && (forecastData.axBreakdown.service.length > 0 || forecastData.axBreakdown.mainStore.length > 0) && (
+                                        <div className="mt-3 text-xs text-gray-500">
+                                            {forecastData.axBreakdown.service.map((r, i) => (
+                                                <span key={i} className="inline-block mr-3 bg-purple-100 text-purple-700 px-2 py-0.5 rounded">
+                                                    {r.company.toUpperCase()}/{r.warehouse}: {formatNumber(r.availPhysical)} avail / {formatNumber(r.postedQty)} posted
+                                                </span>
+                                            ))}
+                                            {forecastData.axBreakdown.mainStore.map((r, i) => (
+                                                <span key={i} className="inline-block mr-3 bg-green-100 text-green-700 px-2 py-0.5 rounded">
+                                                    {r.company.toUpperCase()}/{r.warehouse}: {formatNumber(r.availPhysical)} avail
+                                                </span>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            {/* Chart */}
+                            <div className="card p-5 mb-4">
+                                <h3 className="text-lg font-semibold mb-3">Demand Forecast</h3>
+                                <div style={{ height: '400px' }}>
+                                    <canvas ref={chartRef}></canvas>
+                                </div>
+                            </div>
+
+                            {/* Reorder Recommendation */}
+                            {forecastData.recommendation && (
+                                <ReorderPanel rec={forecastData.recommendation} />
+                            )}
+                        </div>
+                    )}
+
+                    {!selectedItem && !loading && (
+                        <div className="card p-12 text-center text-gray-400">
+                            <p className="text-4xl mb-3">{"\u{1F50D}"}</p>
+                            <p className="text-lg">Search for an item to view its demand forecast</p>
+                            <p className="text-sm mt-1">Try: OIL00003, FIL00001, or type a description keyword</p>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        function ReorderPanel({ rec }) {
+            return (
+                <div className={`card p-5 ${rec.riskLevel === 'CRITICAL' ? 'risk-critical' : rec.riskLevel === 'HIGH' ? 'risk-high' : rec.riskLevel === 'MEDIUM' ? 'risk-medium' : 'risk-low'}`}>
+                    <h3 className="text-lg font-semibold mb-3">Reorder Recommendation</h3>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                        <div>
+                            <span className="text-xs text-gray-500">Urgency</span>
+                            <p className="font-bold text-lg" style={{ color: rec.urgencyColor }}>{rec.urgency}</p>
+                        </div>
+                        <div>
+                            <span className="text-xs text-gray-500">Reorder Quantity</span>
+                            <p className="font-bold text-lg text-gray-800">{formatNumber(rec.reorderQty)}</p>
+                        </div>
+                        <div>
+                            <span className="text-xs text-gray-500">Days Remaining</span>
+                            <p className="font-bold text-lg text-gray-800">{rec.daysRemaining >= 9999 ? 'N/A' : rec.daysRemaining}</p>
+                        </div>
+                        <div>
+                            <span className="text-xs text-gray-500">Avg Daily Demand</span>
+                            <p className="font-bold text-lg text-gray-800">{rec.avgDailyDemand}</p>
+                        </div>
+                    </div>
+                    <div className="mt-3 grid grid-cols-2 md:grid-cols-4 gap-4 text-sm text-gray-600">
+                        <div><span className="text-gray-400">Current Stock (AX):</span> {formatNumber(rec.currentStock)}</div>
+                        <div><span className="text-gray-400">Target Stock (60d):</span> {formatNumber(rec.targetStock)}</div>
+                        <div><span className="text-gray-400">Avg Monthly Demand:</span> {rec.avgMonthlyDemand}</div>
+                        {rec.axMainStoreAvailable != null && (
+                            <div><span className="text-gray-400">Main Store Avail:</span> <span className="font-semibold text-green-600">{formatNumber(rec.axMainStoreAvailable)}</span></div>
+                        )}
+                    </div>
+                </div>
+            );
+        }
+
+        // ===================== STOCKOUT ALERTS TAB =====================
+
+        function AlertsTab({ location }) {
+            const [alerts, setAlerts] = useState([]);
+            const [loading, setLoading] = useState(true);
+            const [filterLevel, setFilterLevel] = useState('ALL');
+
+            useEffect(() => {
+                setLoading(true);
+                fetch(`${API_BASE}/stockout-alerts?location=${location}`)
+                    .then(r => r.json())
+                    .then(data => setAlerts(data))
+                    .catch(err => console.error('Alerts fetch error:', err))
+                    .finally(() => setLoading(false));
+            }, [location]);
+
+            if (loading) return <LoadingSpinner />;
+
+            const filtered = filterLevel === 'ALL' ? alerts : alerts.filter(a => a.riskLevel === filterLevel);
+
+            const criticalCount = alerts.filter(a => a.riskLevel === 'CRITICAL').length;
+            const highCount = alerts.filter(a => a.riskLevel === 'HIGH').length;
+            const mediumCount = alerts.filter(a => a.riskLevel === 'MEDIUM').length;
+
+            return (
+                <div>
+                    {/* Alert summary */}
+                    <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
+                        <button onClick={() => setFilterLevel('ALL')} className={`card p-4 text-left transition-all ${filterLevel === 'ALL' ? 'ring-2 ring-blue-500' : ''}`}>
+                            <p className="text-sm text-gray-500">Total Alerts</p>
+                            <p className="text-2xl font-bold text-gray-800">{alerts.length}</p>
+                        </button>
+                        <button onClick={() => setFilterLevel('CRITICAL')} className={`card p-4 text-left transition-all ${filterLevel === 'CRITICAL' ? 'ring-2 ring-red-500' : ''}`}>
+                            <p className="text-sm text-gray-500">Critical</p>
+                            <p className="text-2xl font-bold text-red-600">{criticalCount}</p>
+                            <p className="text-xs text-gray-400">&lt; 14 days stock</p>
+                        </button>
+                        <button onClick={() => setFilterLevel('HIGH')} className={`card p-4 text-left transition-all ${filterLevel === 'HIGH' ? 'ring-2 ring-orange-500' : ''}`}>
+                            <p className="text-sm text-gray-500">High</p>
+                            <p className="text-2xl font-bold text-orange-600">{highCount}</p>
+                            <p className="text-xs text-gray-400">&lt; 30 days stock</p>
+                        </button>
+                        <button onClick={() => setFilterLevel('MEDIUM')} className={`card p-4 text-left transition-all ${filterLevel === 'MEDIUM' ? 'ring-2 ring-yellow-500' : ''}`}>
+                            <p className="text-sm text-gray-500">Medium</p>
+                            <p className="text-2xl font-bold text-yellow-600">{mediumCount}</p>
+                            <p className="text-xs text-gray-400">&lt; 60 days stock</p>
+                        </button>
+                    </div>
+
+                    {/* Alerts table */}
+                    <div className="card p-5">
+                        <h3 className="text-lg font-semibold mb-2">
+                            {filterLevel === 'ALL' ? 'All Stockout Alerts' : `${filterLevel} Alerts`}
+                            <span className="text-sm font-normal text-gray-400 ml-2">({filtered.length} items)</span>
+                        </h3>
+                        <p className="text-xs text-purple-600 mb-4">Risk calculated using AX available physical stock</p>
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-sm">
+                                <thead>
+                                    <tr className="border-b border-gray-200">
+                                        <th className="text-center py-3 px-2 font-medium text-gray-500">Risk</th>
+                                        <th className="text-left py-3 px-2 font-medium text-gray-500">Item</th>
+                                        <th className="text-left py-3 px-2 font-medium text-gray-500">Description</th>
+                                        <th className="text-right py-3 px-2 font-medium text-purple-600" title="AX Available Physical">AX Avail</th>
+                                        <th className="text-right py-3 px-2 font-medium text-gray-400" title="Maximo curbal">MX Bal</th>
+                                        <th className="text-right py-3 px-2 font-medium text-gray-500">Avg Daily</th>
+                                        <th className="text-right py-3 px-2 font-medium text-gray-500">Days Left</th>
+                                        <th className="text-right py-3 px-2 font-medium text-gray-500">Reorder Qty</th>
+                                        <th className="text-center py-3 px-2 font-medium text-gray-500">Urgency</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {filtered.map(alert => (
+                                        <tr key={alert.itemnum} className={`border-b border-gray-100 hover:bg-gray-50 ${alert.riskLevel === 'CRITICAL' ? 'bg-red-50/50' : ''}`}>
+                                            <td className="py-2.5 px-2 text-center"><RiskBadge level={alert.riskLevel} /></td>
+                                            <td className="py-2.5 px-2 font-mono font-medium text-blue-700">{alert.itemnum}</td>
+                                            <td className="py-2.5 px-2 text-gray-700 max-w-xs truncate">{alert.description}</td>
+                                            <td className="py-2.5 px-2 text-right font-medium text-purple-700">{alert.axAvailPhysical != null ? formatNumber(alert.axAvailPhysical) : <span className="text-gray-300">—</span>}</td>
+                                            <td className="py-2.5 px-2 text-right text-gray-400">{formatNumber(alert.maximoStock)}</td>
+                                            <td className="py-2.5 px-2 text-right">{alert.avgDailyDemand?.toFixed(2)}</td>
+                                            <td className="py-2.5 px-2 text-right font-medium" style={{ color: alert.riskLevel === 'CRITICAL' ? '#ef4444' : alert.riskLevel === 'HIGH' ? '#f97316' : '#eab308' }}>
+                                                {alert.daysRemaining >= 9999 ? '—' : alert.daysRemaining}
+                                            </td>
+                                            <td className="py-2.5 px-2 text-right font-medium">{formatNumber(alert.reorderQty)}</td>
+                                            <td className="py-2.5 px-2 text-center">
+                                                <span className={`inline-block px-2 py-0.5 rounded text-xs font-medium ${alert.urgency === 'IMMEDIATE' ? 'bg-red-100 text-red-700' : alert.urgency === 'URGENT' ? 'bg-orange-100 text-orange-700' : 'bg-yellow-100 text-yellow-700'}`}>
+                                                    {alert.urgency}
+                                                </span>
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                            {filtered.length === 0 && (
+                                <div className="text-center py-8 text-gray-400">No alerts for this filter</div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        // ===================== ABC ANALYSIS TAB =====================
+
+        function ABCTab({ location }) {
+            const [data, setData] = useState(null);
+            const [loading, setLoading] = useState(true);
+            const [filterCat, setFilterCat] = useState('ALL');
+            const chartRef = useRef(null);
+            const chartInstance = useRef(null);
+
+            useEffect(() => {
+                setLoading(true);
+                fetch(`${API_BASE}/abc-analysis?location=${location}&months=12`)
+                    .then(r => r.json())
+                    .then(d => setData(d))
+                    .catch(err => console.error('ABC fetch error:', err))
+                    .finally(() => setLoading(false));
+            }, [location]);
+
+            // Pie chart
+            useEffect(() => {
+                if (!data || !chartRef.current) return;
+                if (chartInstance.current) chartInstance.current.destroy();
+
+                const { summary } = data;
+                const ctx = chartRef.current.getContext('2d');
+                chartInstance.current = new Chart(ctx, {
+                    type: 'doughnut',
+                    data: {
+                        labels: [
+                            `A Items (${summary.A.count}) — ${summary.A.pctItems}%`,
+                            `B Items (${summary.B.count}) — ${summary.B.pctItems}%`,
+                            `C Items (${summary.C.count}) — ${summary.C.pctItems}%`
+                        ],
+                        datasets: [{
+                            data: [summary.A.value, summary.B.value, summary.C.value],
+                            backgroundColor: ['#3b82f6', '#f97316', '#94a3b8'],
+                            borderWidth: 2,
+                            borderColor: '#fff'
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: { position: 'bottom', labels: { padding: 16, usePointStyle: true } },
+                            tooltip: {
+                                callbacks: {
+                                    label: (ctx) => ` ${ctx.label}: ${formatCurrency(ctx.parsed)}`
+                                }
+                            }
+                        }
+                    }
+                });
+
+                return () => { if (chartInstance.current) chartInstance.current.destroy(); };
+            }, [data]);
+
+            if (loading) return <LoadingSpinner />;
+            if (!data) return null;
+
+            const filtered = filterCat === 'ALL' ? data.items : data.items.filter(i => i.category === filterCat);
+
+            return (
+                <div>
+                    {/* Summary + Chart */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+                        {/* Chart */}
+                        <div className="card p-5">
+                            <h3 className="text-lg font-semibold mb-3">Value Distribution (Pareto)</h3>
+                            <div style={{ height: '300px' }}>
+                                <canvas ref={chartRef}></canvas>
+                            </div>
+                        </div>
+
+                        {/* Summary cards */}
+                        <div className="space-y-4">
+                            <div className="card p-4 flex items-center justify-between border-l-4" style={{ borderLeftColor: '#3b82f6' }}>
+                                <div>
+                                    <p className="font-semibold text-blue-700">A Items (Critical)</p>
+                                    <p className="text-sm text-gray-500">Top items by value — ~80% of total value</p>
+                                </div>
+                                <div className="text-right">
+                                    <p className="text-2xl font-bold text-blue-600">{data.summary.A.count}</p>
+                                    <p className="text-sm text-gray-500">{formatCurrency(data.summary.A.value)}</p>
+                                </div>
+                            </div>
+                            <div className="card p-4 flex items-center justify-between border-l-4" style={{ borderLeftColor: '#f97316' }}>
+                                <div>
+                                    <p className="font-semibold text-orange-700">B Items (Important)</p>
+                                    <p className="text-sm text-gray-500">Medium value — next ~15% of total value</p>
+                                </div>
+                                <div className="text-right">
+                                    <p className="text-2xl font-bold text-orange-600">{data.summary.B.count}</p>
+                                    <p className="text-sm text-gray-500">{formatCurrency(data.summary.B.value)}</p>
+                                </div>
+                            </div>
+                            <div className="card p-4 flex items-center justify-between border-l-4" style={{ borderLeftColor: '#94a3b8' }}>
+                                <div>
+                                    <p className="font-semibold text-gray-700">C Items (Standard)</p>
+                                    <p className="text-sm text-gray-500">Low value — remaining ~5% of total value</p>
+                                </div>
+                                <div className="text-right">
+                                    <p className="text-2xl font-bold text-gray-600">{data.summary.C.count}</p>
+                                    <p className="text-sm text-gray-500">{formatCurrency(data.summary.C.value)}</p>
+                                </div>
+                            </div>
+                            <div className="card p-4 bg-gray-50">
+                                <div className="flex justify-between">
+                                    <span className="text-gray-500">Total Items</span>
+                                    <span className="font-bold">{formatNumber(data.totalItems)}</span>
+                                </div>
+                                <div className="flex justify-between mt-1">
+                                    <span className="text-gray-500">Total Value (12m)</span>
+                                    <span className="font-bold">{formatCurrency(data.totalValue)}</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Filter buttons */}
+                    <div className="flex gap-2 mb-4">
+                        {['ALL', 'A', 'B', 'C'].map(cat => (
+                            <button
+                                key={cat}
+                                onClick={() => setFilterCat(cat)}
+                                className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${filterCat === cat ? 'bg-blue-600 text-white' : 'bg-white text-gray-600 hover:bg-gray-100'}`}
+                            >
+                                {cat === 'ALL' ? 'All' : `Category ${cat}`}
+                            </button>
+                        ))}
+                    </div>
+
+                    {/* Items table */}
+                    <div className="card p-5">
+                        <h3 className="text-lg font-semibold mb-4">
+                            {filterCat === 'ALL' ? 'All Items' : `Category ${filterCat} Items`}
+                            <span className="text-sm font-normal text-gray-400 ml-2">({filtered.length} items)</span>
+                        </h3>
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-sm">
+                                <thead>
+                                    <tr className="border-b border-gray-200">
+                                        <th className="text-center py-3 px-2 font-medium text-gray-500">Cat</th>
+                                        <th className="text-left py-3 px-2 font-medium text-gray-500">Item</th>
+                                        <th className="text-left py-3 px-2 font-medium text-gray-500">Description</th>
+                                        <th className="text-right py-3 px-2 font-medium text-gray-500">Total Qty</th>
+                                        <th className="text-right py-3 px-2 font-medium text-gray-500">Transactions</th>
+                                        <th className="text-right py-3 px-2 font-medium text-gray-500">Total Value</th>
+                                        <th className="text-right py-3 px-2 font-medium text-gray-500">Cumulative %</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {filtered.slice(0, 100).map(item => (
+                                        <tr key={item.itemnum} className="border-b border-gray-100 hover:bg-gray-50">
+                                            <td className="py-2.5 px-2 text-center">
+                                                <span className={`inline-block w-7 h-7 rounded-full text-white text-xs font-bold leading-7 ${item.category === 'A' ? 'bg-blue-500' : item.category === 'B' ? 'bg-orange-500' : 'bg-gray-400'}`}>
+                                                    {item.category}
+                                                </span>
+                                            </td>
+                                            <td className="py-2.5 px-2 font-mono font-medium text-blue-700">{item.itemnum}</td>
+                                            <td className="py-2.5 px-2 text-gray-700 max-w-xs truncate">{item.description}</td>
+                                            <td className="py-2.5 px-2 text-right">{formatNumber(item.totalQty)}</td>
+                                            <td className="py-2.5 px-2 text-right">{formatNumber(item.transactionCount)}</td>
+                                            <td className="py-2.5 px-2 text-right font-medium">{formatCurrency(item.totalValue)}</td>
+                                            <td className="py-2.5 px-2 text-right text-gray-500">{item.cumulativePercent}%</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                            {filtered.length > 100 && (
+                                <div className="text-center py-3 text-gray-400 text-sm">
+                                    Showing top 100 of {filtered.length} items
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        // ===================== SHARED COMPONENTS =====================
+
+        function RiskBadge({ level }) {
+            const cls = level === 'CRITICAL' ? 'badge-critical' : level === 'HIGH' ? 'badge-high' : level === 'MEDIUM' ? 'badge-medium' : 'badge-low';
+            return <span className={`inline-block px-2 py-0.5 rounded text-xs font-bold ${cls}`}>{level}</span>;
+        }
+
+        function LoadingSpinner() {
+            return (
+                <div className="flex items-center justify-center py-16">
+                    <div className="spinner mr-3"></div>
+                    <span className="text-gray-500">Loading data from Maximo...</span>
+                </div>
+            );
+        }
+
+        // ===================== MAIN APP =====================
+
+        function App() {
+            const [activeTab, setActiveTab] = useState('overview');
+            const [location, setLocation] = useState('SERVICE-P6SWS');
+            const [apiConnected, setApiConnected] = useState(null);
+
+            useEffect(() => {
+                fetch(`${API_BASE}/health`)
+                    .then(r => r.ok ? setApiConnected(true) : setApiConnected(false))
+                    .catch(() => setApiConnected(false));
+            }, []);
+
+            const tabs = [
+                { id: 'overview', label: 'Overview' },
+                { id: 'forecast', label: 'Forecast' },
+                { id: 'alerts', label: 'Stockout Alerts' },
+                { id: 'abc', label: 'ABC Analysis' }
+            ];
+
+            return (
+                <div className="min-h-screen">
+                    {/* Header */}
+                    <header className="bg-white shadow-sm border-b border-gray-200">
+                        <div className="max-w-7xl mx-auto px-4 py-4">
+                            <div className="flex items-center justify-between flex-wrap gap-3">
+                                <div>
+                                    <h1 className="text-xl font-bold text-gray-900">Demand Forecasting Dashboard</h1>
+                                    <p className="text-sm text-gray-500">AI-driven parts demand prediction for inventory planning</p>
+                                </div>
+                                <div className="flex items-center gap-4">
+                                    {/* Connection status */}
+                                    <div className="flex items-center gap-1.5 text-xs">
+                                        <span className={`w-2 h-2 rounded-full ${apiConnected === true ? 'bg-green-500' : apiConnected === false ? 'bg-red-500' : 'bg-gray-400'}`}></span>
+                                        <span className="text-gray-500">{apiConnected === true ? 'Connected to MAXDB76' : apiConnected === false ? 'Disconnected' : 'Checking...'}</span>
+                                    </div>
+                                    {/* Location picker */}
+                                    <select
+                                        className="border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                        value={location}
+                                        onChange={e => setLocation(e.target.value)}
+                                    >
+                                        {LOCATIONS.map(loc => (
+                                            <option key={loc.value} value={loc.value}>{loc.label}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                            </div>
+
+                            {/* Tab bar */}
+                            <div className="flex gap-6 mt-4 -mb-px">
+                                {tabs.map(tab => (
+                                    <button
+                                        key={tab.id}
+                                        onClick={() => setActiveTab(tab.id)}
+                                        className={`pb-3 px-1 text-sm transition-all ${activeTab === tab.id ? 'tab-active' : 'tab-inactive'}`}
+                                    >
+                                        {tab.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    </header>
+
+                    {/* Content */}
+                    <main className="max-w-7xl mx-auto px-4 py-6">
+                        {apiConnected === false && (
+                            <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg p-4 mb-6 text-sm">
+                                Backend is not running. Start it with: <code className="bg-red-100 px-2 py-0.5 rounded font-mono">cd backend && npm start</code>
+                            </div>
+                        )}
+
+                        {activeTab === 'overview' && <OverviewTab location={location} />}
+                        {activeTab === 'forecast' && <ForecastTab location={location} />}
+                        {activeTab === 'alerts' && <AlertsTab location={location} />}
+                        {activeTab === 'abc' && <ABCTab location={location} />}
+                    </main>
+
+                    {/* Footer */}
+                    <footer className="text-center py-4 text-xs text-gray-400 border-t border-gray-200 mt-8">
+                        Demand Forecasting Dashboard — Maximo MAXDB76 — Changi Service Stores
+                    </footer>
+                </div>
+            );
+        }
+
+        // ===================== RENDER =====================
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
